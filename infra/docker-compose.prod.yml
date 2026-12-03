@@ -7,7 +7,8 @@
 #     Cloudflare forwards api.<domain> down that connection to api:3000.
 #     Caddy is switched off (Cloudflare does TLS, compression and headers).
 #   - Postgres is tuned for the 24GB Oracle Always Free machine.
-#   - A backup service dumps Postgres to R2 every night.
+#   - Optional nightly Postgres dump to R2: off unless started with
+#     --profile backup (and the R2_* values set in infra/.env).
 # See infra/DEPLOY.md for the full walkthrough.
 
 services:
@@ -47,6 +48,7 @@ services:
         condition: service_healthy
 
   backup:
+    profiles: ["backup"]
     build: ./backup
     restart: unless-stopped
     environment:
@@ -56,13 +58,13 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-wellness}
       BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
-      R2_BUCKET: ${R2_BACKUP_BUCKET:?set R2_BACKUP_BUCKET in infra/.env}
+      R2_BUCKET: ${R2_BACKUP_BUCKET:-}
       # rclone reads its remote ("r2") entirely from these.
       RCLONE_CONFIG_R2_TYPE: s3
       RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID in infra/.env}
-      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY in infra/.env}
-      RCLONE_CONFIG_R2_ENDPOINT: https://${R2_ACCOUNT_ID:?set R2_ACCOUNT_ID in infra/.env}.r2.cloudflarestorage.com
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      RCLONE_CONFIG_R2_ENDPOINT: https://${R2_ACCOUNT_ID:-}.r2.cloudflarestorage.com
       # A bucket-scoped token can't list buckets; don't let rclone try.
       RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
     depends_on:

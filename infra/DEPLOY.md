@@ -6,36 +6,27 @@ app ──https──▶ wellness-api.glitchfy.com ──▶ Cloudflare edge (TL
                                           ▼  no ports open on the server)
                      Oracle Always Free VM (ARM, 4 CPU / 24 GB / up to 200 GB disk)
                      └─ docker compose: cloudflared → api → postgres (pgvector) + redis
-                                        backup ──nightly pg_dump──▶ Cloudflare R2
 ```
 
 | Piece | Cost |
 |---|---|
 | Oracle VM.Standard.A1.Flex, 4 OCPU / 24 GB, 150 GB boot volume | Always Free |
 | Cloudflare DNS, proxy, Tunnel | Free plan |
-| R2 backups (~0.5 GB per dump × 7 days) | Free tier is 10 GB |
 | Domain | already have it |
+
+Backups are **off** by default. See [Optional: backups](#optional-backups) at the end.
 
 The only paid thing anywhere is the domain. Oracle asks for a card at signup to
 verify identity; Always Free resources are never charged.
 
 Files involved: `docker-compose.yml` (base stack), `docker-compose.prod.yml`
-(this deployment's overrides), `backup/` (nightly R2 dump), `sql/strip-dev-data.sql`,
-`.env.example`, `../apps/api/Dockerfile`.
+(this deployment's overrides), `sql/strip-dev-data.sql`, `.env.example`,
+`../apps/api/Dockerfile`, and `backup/` (optional).
 
 ---
 
-## 1. Cloudflare (dashboard, ~10 minutes)
+## 1. Cloudflare Tunnel (dashboard, ~5 minutes)
 
-### 1a. R2 bucket for backups
-1. Sidebar **Storage & databases** → **R2** → *Create bucket* → `wellness-backups` (location: Automatic).
-   Also create `wellness-media` now if you'll store media there.
-2. **R2** → *Manage API tokens* → *Create API token* →
-   permission **Object Read & Write**, scoped to `wellness-backups` (and `wellness-media`).
-3. Save the **Access Key ID**, **Secret Access Key**, and your **Account ID**
-   (shown on the R2 overview page). The secret is shown once.
-
-### 1b. Tunnel
 1. Sidebar **Zero Trust** (under *Protect & connect*) → *Networks* → *Tunnels* → *Create a tunnel* → **Cloudflared** →
    name it `wellness-api`. (Zero Trust's free plan may ask you to pick a team name
    and confirm the $0 plan the first time.)
@@ -85,11 +76,10 @@ Files involved: `docker-compose.yml` (base stack), `docker-compose.prod.yml`
    for k in POSTGRES_PASSWORD JWT_ACCESS_SECRET JWT_REFRESH_SECRET; do
      sed -i "s|^$k=.*|$k=$(openssl rand -hex 48)|" .env
    done
-   nano .env    # fill CLOUDFLARE_TUNNEL_TOKEN and the R2_* values from step 1
+   nano .env    # paste CLOUDFLARE_TUNNEL_TOKEN from step 1; leave the R2_* lines empty
    ```
-   Keep a copy of `.env` somewhere safe, such as a password manager. Without
-   `POSTGRES_PASSWORD` the backups are still readable, but every login token dies
-   if the JWT secrets are lost.
+   Keep a copy of `.env` somewhere safe, such as a password manager. If the JWT
+   secrets are lost, everyone is logged out.
 
 All commands below run in `~/wellness/infra`. Save typing with:
 ```bash
@@ -137,12 +127,6 @@ From anywhere:
 curl https://wellness-api.glitchfy.com/health      # {"status":"ok",...}
 ```
 
-Then take a first backup by hand, so you know R2 works before you rely on it:
-```bash
-dc run --rm backup now
-dc run --rm backup list
-```
-
 ### Point the app at it
 Set `EXPO_PUBLIC_API_URL=https://wellness-api.glitchfy.com` for production builds of
 `apps/wellness` (an `env` entry in its `eas.json` production profile, or an EAS
@@ -171,19 +155,6 @@ from `git pull`, so push to `master` first.
 
 **Logs:** `dc logs -f api` · **Status:** `dc ps` · **Disk:** `df -h /`
 
-**Restore from a backup**
-```bash
-dc run --rm backup list                                     # pick a file
-dc run --rm -v "$PWD":/out --entrypoint rclone backup copy r2:wellness-backups/backups/<file> /out/
-dc stop api
-dc exec postgres psql -U wellness -d postgres -c "DROP DATABASE wellness" -c "CREATE DATABASE wellness"
-dc cp <file> postgres:/tmp/r.dump
-dc exec postgres pg_restore -U wellness -d wellness --no-owner -j 4 /tmp/r.dump
-dc start api
-```
-Practise this once before launch, into a scratch database name instead of
-`wellness`, so you know the backups actually restore.
-
 **Uptime alert (free):** add `https://wellness-api.glitchfy.com/health` to UptimeRobot or
 Better Stack. Cloudflare's own health checks are a paid feature.
 
@@ -191,11 +162,10 @@ Better Stack. Cloudflare's own health checks are a paid feature.
 
 ## Limits to know
 
-- **One machine.** If the VM dies, restore the latest R2 dump onto a new one
-  (sections 2–4, using the backup instead of your Mac's dump). That's up to 24h
-  of data loss. For tighter coverage, add extra runs of `dc run --rm backup now`
-  from the server's crontab (each is ~35 s and ~0.5 GB; lower `BACKUP_KEEP_DAYS`
-  to stay inside R2's free 10 GB).
+- **One machine, no backups by default.** If the VM is lost (hardware failure,
+  account problem, Oracle reclaiming it), every account and everything users
+  logged is gone; the catalog can be re-dumped from your Mac. Turn on backups
+  below once real users depend on it.
 - **Scaling:** `dc up -d --scale api=3` works (cloudflared reaches every replica
   via Docker DNS). The real ceiling is Postgres on 4 ARM cores, which is plenty
   for launch traffic.
@@ -204,3 +174,37 @@ Better Stack. Cloudflare's own health checks are a paid feature.
   Don't set it on a server with a public port open.
 - **Never open 5432/6379** in the Oracle security list. They're bound to
   loopback in compose; keep it that way.
+
+---
+
+## Optional: backups
+
+Off unless you start the `backup` profile. Either of these works; both are free.
+
+**A. Oracle volume backups (no setup in this repo).** Oracle console →
+*Block Storage* → *Boot Volumes* → your volume → *Boot volume backups*.
+Always Free includes 5 volume backups; a policy can take them automatically.
+Restores the whole server, but backups stay in the same Oracle account.
+
+**B. Nightly `pg_dump` to Cloudflare R2** (`backup/`; ~0.5 GB, ~35 s a dump,
+7 days kept, inside R2's free 10 GB). Copies live outside Oracle.
+1. Cloudflare: *Storage & databases* → *R2* → create bucket `wellness-backups`;
+   then *API* → *Manage API tokens* → *Create Account API token* with
+   **Object Read & Write**, **Apply to specific buckets only** → `wellness-backups`.
+2. Fill `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` in `.env`.
+3. Start it and take a first dump by hand to prove it works:
+   ```bash
+   dc --profile backup up -d backup
+   dc --profile backup run --rm backup now
+   dc --profile backup run --rm backup list
+   ```
+
+Restore from an R2 dump:
+```bash
+dc --profile backup run --rm -v "$PWD":/out --entrypoint rclone backup copy r2:wellness-backups/backups/<file> /out/
+dc stop api
+dc exec postgres psql -U wellness -d postgres -c "DROP DATABASE wellness" -c "CREATE DATABASE wellness"
+dc cp <file> postgres:/tmp/r.dump
+dc exec postgres pg_restore -U wellness -d wellness --no-owner -j 4 /tmp/r.dump
+dc start api
+```
