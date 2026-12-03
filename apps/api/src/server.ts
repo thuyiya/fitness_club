@@ -41,7 +41,14 @@ export async function buildServer() {
 
   await app.register(helmet);
   await app.register(cors, { origin: true });
-  await app.register(rateLimit, { max: env.RATE_LIMIT_MAX, timeWindow: "1 minute" });
+  await app.register(rateLimit, {
+    max: env.RATE_LIMIT_MAX,
+    timeWindow: "1 minute",
+    keyGenerator: (req) => {
+      const cfIp = env.BEHIND_CLOUDFLARE ? req.headers["cf-connecting-ip"] : undefined;
+      return typeof cfIp === "string" && cfIp ? cfIp : req.ip;
+    },
+  });
   await app.register(authPlugin);
 
   app.setErrorHandler((error, req, reply) => {

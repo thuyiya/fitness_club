@@ -1,0 +1,24 @@
+# Build context is the repo root (so workspace packages resolve), which also
+# holds two Expo apps, a 7GB node_modules and native iOS builds. Only the API
+# and the packages it imports are needed; everything else just slows the
+# upload and, worse, copies macOS-native binaries into a Linux image.
+
+**/node_modules
+**/.turbo
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+.git
+
+# Expo apps: pnpm needs the wellness package.json to validate the workspace
+# lockfile, nothing else from either app.
+apps/wellness/*
+!apps/wellness/package.json
+apps/nutrition-fitness
+
+ios
+design
+gym_coach_app_product_plan
+infra
+*.cjs

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file=.env.local src/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "node build.mjs",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit"
   },
@@ -26,6 +26,7 @@
     "@wellness/embeddings": "workspace:*"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

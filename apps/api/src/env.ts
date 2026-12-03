@@ -17,6 +17,17 @@ const schema = z.object({
   PG_POOL_MAX: z.coerce.number().default(10),
   /** Requests per minute per IP. Kept low in production; raised for test runs. */
   RATE_LIMIT_MAX: z.coerce.number().default(100),
+  /**
+   * Set only when Cloudflare Tunnel is the sole way in. Cloudflare overwrites
+   * CF-Connecting-IP with the real client address; X-Forwarded-For's first
+   * entry is whatever the client sent, so rate limiting on it is bypassable.
+   * Trusting CF-Connecting-IP on a publicly reachable origin would be just as
+   * spoofable, hence opt-in.
+   */
+  BEHIND_CLOUDFLARE: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
 });
 
 const parsed = schema.safeParse(process.env);

@@ -1,0 +1,87 @@
+# Production overlay for a single server behind Cloudflare Tunnel.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Differences from the base file:
+#   - No public ports at all. cloudflared dials out to Cloudflare, and
+#     Cloudflare forwards api.<domain> down that connection to api:3000.
+#     Caddy is switched off (Cloudflare does TLS, compression and headers).
+#   - Postgres is tuned for the 24GB Oracle Always Free machine.
+#   - A backup service dumps Postgres to R2 every night.
+# See infra/DEPLOY.md for the full walkthrough.
+
+services:
+  postgres:
+    # Defaults (128MB shared_buffers) leave a 7GB foods table on disk for
+    # every search. Sized for 24GB RAM shared with the API (~1GB).
+    command:
+      - postgres
+      - -c
+      - shared_buffers=6GB
+      - -c
+      - effective_cache_size=16GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=1GB
+      - -c
+      - random_page_cost=1.1
+
+  api:
+    environment:
+      BEHIND_CLOUDFLARE: "true"
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
+
+  caddy:
+    # Off unless asked for with --profile caddy.
+    profiles: ["caddy"]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in infra/.env}
+    depends_on:
+      api:
+        condition: service_healthy
+
+  backup:
+    build: ./backup
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-wellness}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-wellness}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+      R2_BUCKET: ${R2_BACKUP_BUCKET:?set R2_BACKUP_BUCKET in infra/.env}
+      # rclone reads its remote ("r2") entirely from these.
+      RCLONE_CONFIG_R2_TYPE: s3
+      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID in infra/.env}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY in infra/.env}
+      RCLONE_CONFIG_R2_ENDPOINT: https://${R2_ACCOUNT_ID:?set R2_ACCOUNT_ID in infra/.env}.r2.cloudflarestorage.com
+      # A bucket-scoped token can't list buckets; don't let rclone try.
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # One-off: apply new Drizzle migrations after a deploy.
+  #   docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm migrate
+  # Uses the Dockerfile's build stage, which has drizzle-kit and the migrations.
+  migrate:
+    profiles: ["tools"]
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+      target: build
+    working_dir: /repo/packages/db
+    command: ["pnpm", "migrate"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-wellness}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wellness}
+    depends_on:
+      postgres:
+        condition: service_healthy
